@@ -1,0 +1,74 @@
+name: Lite linux amd64 build
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26"
+  NODE_VERSION: "22"
+
+jobs:
+  build-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          retention-days: 1
+
+  build-linux:
+    needs: build-frontend
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: 1
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: web/
+      - name: Build
+        run: |
+          export EDITION=lite
+          eval "$(./scripts/get_version.sh env)"
+          LDFLAGS="-w -s $(./scripts/get_version.sh ldflags)"
+          export CGO_CFLAGS="-Wno-deprecated-declarations"
+          go build -tags "sqlite_fts5" -ldflags="${LDFLAGS}" -o WeKnora-lite ./cmd/server
+      - name: Package
+        run: |
+          ARCHIVE="WeKnora-lite_v0.9.1_linux_amd64"
+          mkdir -p "${ARCHIVE}/web"
+          cp WeKnora-lite "${ARCHIVE}/"
+          bash ./scripts/copy-licenses.sh "${ARCHIVE}" || true
+          cp -r web/* "${ARCHIVE}/web/"
+          cp .env.lite.example "${ARCHIVE}/"
+          cp docs/LITE.md "${ARCHIVE}/README.md"
+          if [ -d config ]; then cp -r config "${ARCHIVE}/"; fi
+          if [ -d migrations/sqlite ]; then mkdir -p "${ARCHIVE}/migrations/sqlite" && cp -r migrations/sqlite/* "${ARCHIVE}/migrations/sqlite/"; fi
+          tar czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
+          sha256sum "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: weknora-lite-linux-amd64
+          path: |
+            WeKnora-lite_v0.9.1_linux_amd64.tar.gz
+            WeKnora-lite_v0.9.1_linux_amd64.tar.gz.sha256
+          retention-days: 7
